@@ -71,6 +71,9 @@ export class SkillsCatalog {
   refresh() {
     const home = homedir();
     const roots = [
+      join(home, '.config', 'opencode', 'skills'),
+      join(home, '.opencode', 'skills'),
+      join(home, '.claude', 'skills'),
       join(home, '.agents', 'skills'),
       join(process.env.CODEX_HOME || join(home, '.codex'), 'skills'),
       join(process.env.CODEX_HOME || join(home, '.codex'), 'plugins', 'cache'),
@@ -95,13 +98,22 @@ export class SkillsCatalog {
         }
         return;
       }
-      for (const child of readdirSync(path, { withFileTypes: true })) {
+      let children;
+      try {
+        children = readdirSync(path, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const child of children) {
         if (child.isDirectory() && !['node_modules', '.git', '__pycache__'].includes(child.name)) {
           walk(join(path, child.name), depth - 1, scope);
         }
       }
     };
-    for (const [index, root] of roots.entries()) walk(root, index === 2 ? 7 : 3, index === 2 ? 'plugin' : 'user');
+    for (const root of roots) {
+      const plugin = root === roots.at(-1);
+      walk(root, plugin ? 7 : 3, plugin ? 'plugin' : 'user');
+    }
     this.entries = entries;
     const result = [...entries.values()].sort((a, b) => a.id.localeCompare(b.id));
     writeFileSync(this.indexPath, JSON.stringify(result, null, 2), 'utf8');

@@ -1,8 +1,15 @@
-import { defaultPreferences, modelEffort } from '/preferences.js';
+import { defaultPreferences, limits, modelEffort } from '/preferences.js';
+import { $, node, button, icon, iconButton, openDialog, setupUI, setTab, toast } from '/ui.js';
 
-const $ = (id) => document.getElementById(id);
-document.documentElement.classList.toggle('desktop', new URLSearchParams(location.search).has('desktop'));
-let board = { runs: [], dotRoles: [] };
+setupUI();
+document.documentElement.classList.toggle('desktop', Boolean(window.desktopBoard));
+let board = { runs: [], dotRoles: [], profiles: [], presets: [] };
+const providerNames = { codex: 'Codex', opencode: 'OpenCode', dot: 'Dot' };
+const pickedProfiles = new Set();
+const profileSkills = new Set();
+let editing;
+let skillScope = 'task';
+let libraryReady = false;
 let boardVersion = '';
 let runtime;
 let current;
@@ -35,13 +42,6 @@ const statusNames = {
 const time = new Intl.DateTimeFormat('ru', { hour: '2-digit', minute: '2-digit' });
 const date = new Intl.DateTimeFormat('ru', { dateStyle: 'medium', timeStyle: 'short' });
 
-function node(tag, className, text) {
-  const element = document.createElement(tag);
-  if (className) element.className = className;
-  if (text) element.textContent = text;
-  return element;
-}
-
 function messageText(tag, className, text) {
   const element = node(tag, className);
   let start = 0;
@@ -50,13 +50,6 @@ function messageText(tag, className, text) {
     start = match.index + match[0].length;
   }
   element.append(text.slice(start));
-  return element;
-}
-
-function button(text, className, onClick) {
-  const element = node('button', className, text);
-  element.type = 'button';
-  element.addEventListener('click', onClick);
   return element;
 }
 
@@ -77,6 +70,7 @@ async function api(path, body) {
 
 function navigate(next, id) {
   const changedRun = next === 'run' && chatOwner !== id;
+  if (page === 'settings') setAppearance(preferences);
   page = next;
   current = id;
   const views = { compose: 'compose', run: 'run-page', history: 'history-page', settings: 'settings-page' };
@@ -99,6 +93,7 @@ function navigate(next, id) {
     chatMore = false;
     $('chat-feed').replaceChildren();
     $('chat-text').value = '';
+    $('chat-search').value = '';
     $('chat-reply').checked = preferences.chatReply;
   }
   if (next === 'settings') {
@@ -116,7 +111,10 @@ function checkbox(text, checked, onChange, detail) {
   input.type = 'checkbox';
   input.checked = checked;
   const description = node('span', null, text);
-  if (detail) label.title = detail;
+  if (detail) {
+    description.append(node('small', null, detail));
+    label.title = detail;
+  }
   label.append(input, description);
   input.addEventListener('change', () => onChange(input.checked));
   return label;
@@ -140,15 +138,8 @@ function renderModels() {
   });
   $('available-models').replaceChildren(...datalist);
   $('models').replaceChildren(...models.map((model) => checkbox(model, pickedModels.has(model), (checked) => {
-    if (checked) {
-      if (pickedModels.size >= 4) {
-        renderModels();
-        return showError('compose-error', 'Выбери до четырёх моделей для анализа.');
-      }
-      pickedModels.add(model);
-    } else {
-      pickedModels.delete(model);
-    }
+    if (checked) pickedModels.add(model);
+    else pickedModels.delete(model);
     showError('compose-error');
     renderPlan();
   })));
@@ -166,20 +157,7 @@ function renderPlan() {
   $('fallback-model').disabled = !$('fallback').checked;
   const model = $('codex-model').value.trim();
   renderEfforts('codex-effort', model, draftEfforts.get(model) ?? modelEffort(preferences.codexEfforts, model));
-  const advisorCount = [...pickedModels].filter((model) => !openLead || model !== $('open-lead').value.trim()).length +
-    Number(openLead && $('codex-advisor').checked);
-  const stages = [];
-  if (advisorCount) stages.push('Анализ проекта');
-  if (pickedRoles.size) stages.push(`Отчёты Dots (${pickedRoles.size}/6)`);
-  stages.push($('edit').checked ? 'Правки и проверка' : 'Итоговый отчёт');
-  $('steps').textContent = stages.join(' → ');
-  const assistants = advisorCount + pickedRoles.size;
-  $('team-count').textContent = assistants ? `Подключено: ${assistants}` : 'По желанию';
-  $('toggle-roles').textContent = pickedRoles.size === 6 ? 'Снять выбор' : 'Выбрать все';
-  const active = board.runs.find((run) => !['done', 'cancelled'].includes(run.status));
-  $('start').disabled = submitting || Boolean(active);
-  $('start').firstChild.textContent = submitting ? 'Запускаем… ' : 'Запустить команду ';
-  $('start').title = active ? 'Сначала заверши или останови текущий запуск.' : '';
+  drawRoster(openLead);
 }
 
 function renderEfforts(id, model, selected) {
@@ -207,7 +185,12 @@ function statusBadge(element, status) {
 }
 
 function renderRuns() {
-  const history = board.runs.map((run) => {
+  const term = $('history-filter').value.trim().toLowerCase();
+  const state = $('history-status').value;
+  const history = board.runs.filter((run) =>
+    (!state || (state === 'active' ? !['done', 'cancelled'].includes(run.status) : run.status === state)) &&
+    [run.project, run.goal, ...run.tasks.flatMap((task) => [task.name, task.model])].join(' ').toLowerCase().includes(term)
+  ).map((run) => {
     const row = button('', 'history-row', () => navigate('run', run.id));
     const summary = node('span', 'history-summary');
     summary.append(node('b', null, run.name), node('span', null, run.goal));
@@ -216,16 +199,16 @@ function renderRuns() {
     row.append(summary, node('time', null, date.format(new Date(run.created))), badge);
     return row;
   });
-  $('history').replaceChildren(...(history.length ? history : [node('p', 'muted', 'Запуски появятся после первой задачи.')]));
+  $('history').replaceChildren(...(history.length ? history : [node('p', 'muted', board.runs.length ? 'Запусков с этими параметрами нет.' : 'Запуски появятся после первой задачи.')]));
   $('recent').replaceChildren(...board.runs.slice(0, 4).map((run) => {
-    const item = button(run.name, 'recent-item', () => navigate('run', run.id));
+    const item = button(run.goal, 'recent-item', () => navigate('run', run.id));
     item.title = run.goal;
     const badge = node('i', `recent-dot status-${run.status}`);
     item.prepend(badge);
     item.classList.toggle('selected', current === run.id);
     return item;
   }));
-  $('recent').hidden = !board.runs.length;
+  $('recent-block').hidden = !board.runs.length;
   const run = board.runs.find((item) => item.id === current);
   if (page === 'run' && run) renderRun(run);
 }
@@ -238,7 +221,7 @@ function renderRun(run) {
   $('run-skills').hidden = !skills.length;
   $('run-skills').replaceChildren(node('span', null, 'Навыки запуска'),
     ...skills.map((skill) => {
-      const chip = node('span', 'skill-chip', skill.id);
+      const chip = node('span', 'skill-chip', shortSkill(skill.id));
       chip.title = skill.reason || 'Выбран вручную';
       return chip;
     }));
@@ -268,14 +251,15 @@ function renderRun(run) {
     names.append(node('h3', null, task.name), node('p', null,
       task.participant ? 'Ответ в общем чате' :
         task === finalTask ? (task.mode === 'edit' ? 'Исполнение и проверка' : 'Итоговый отчёт') : provider));
-    if (task.provider === 'codex' && (task.model || task.effort)) {
-      names.append(node('p', 'task-model', [task.model, task.effort && (effortNames[task.effort] || task.effort)]
+    if ((task.model && task.model !== task.name) || task.effort) {
+      const prefix = task.provider === 'dot' && !task.dotParametersReported ? 'Запрошено · ' : '';
+      names.append(node('p', 'task-model', prefix + [task.model, task.effort && (effortNames[task.effort] || task.effort)]
         .filter(Boolean).join(' · ')));
     }
-    const icon = node('span', `provider-icon ${task.provider === 'dot' ? 'dot-icon' : 'code-icon'}`,
-      { codex: 'C', opencode: 'O', dot: '✳' }[task.provider]);
-    icon.setAttribute('aria-hidden', 'true');
-    top.append(icon, names, badge);
+    const mark = node('span', 'provider-icon');
+    mark.append(icon(task.provider));
+    if (task.skills?.length) names.append(node('p', 'task-model', task.skills.map((skill) => skill.id).join(', ')));
+    top.append(mark, names, badge);
     row.append(top);
     if (task.error) row.append(node('p', 'error task-error', task.error));
     if (task.report) {
@@ -284,6 +268,8 @@ function renderRun(run) {
       report.open = previous.get(task.id) ?? false;
       report.append(node('summary', null, 'Отчёт'), messageText('div', 'report-text', task.report));
       if (task.sessionId) report.append(node('p', 'task-model', `Сессия CLI · ${task.sessionId}`));
+      if (task.provider === 'dot') report.append(node('p', 'task-model',
+        task.dotAgentId ? `ID по данным Dot · ${task.dotAgentId}` : 'Dot не передал ID агента.'));
       row.append(report);
     }
     if (['failed', 'waiting'].includes(task.status)) {
@@ -313,16 +299,19 @@ function renderRun(run) {
   }));
 }
 
-let refreshing = false;
-async function refreshBoard() {
-  if (refreshing) return;
-  refreshing = true;
+let refreshing;
+function refreshBoard(force = false) {
+  if (refreshing) return force ? refreshing.then(() => refreshBoard(true)) : refreshing;
+  refreshing = loadBoard().finally(() => { refreshing = null; });
+  return refreshing;
+}
+
+async function loadBoard() {
   try {
-    const latest = await api('board');
-    const version = JSON.stringify(latest);
-    if (version === boardVersion) return;
+    const latest = await api('board?revision=' + boardVersion);
+    if (!latest) return;
     const initialize = !boardVersion;
-    boardVersion = version;
+    boardVersion = latest.revision;
     board = latest;
     const updated = latest.preferences || defaultPreferences;
     if (JSON.stringify(updated) !== JSON.stringify(preferences) || initialize) applyPreferences(updated, initialize);
@@ -336,13 +325,14 @@ async function refreshBoard() {
         navigate('run', previous.id);
       }
     }
+    $('project-list').replaceChildren(...[...new Set(board.runs.map((r) => r.project))].map((project) => new Option(project, project)));
+    renderProfiles();
+    renderPresets();
     renderPlan();
     renderRuns();
     if (page === 'run') refreshChat();
   } catch (error) {
     showError(page === 'run' ? 'run-error' : 'compose-error', error.message);
-  } finally {
-    refreshing = false;
   }
 }
 
@@ -366,6 +356,7 @@ async function refreshRuntime(update = false) {
     renderModels();
     renderPlan();
     renderSettingsControls();
+    if ($('profile-dialog').open) updateProfileFields($('profile-effort').value);
   } catch (error) {
     showError('compose-error', error.message);
   } finally {
@@ -377,7 +368,7 @@ async function updateRun(action, task) {
   showError('run-error');
   try {
     await api(action, { id: current, task });
-    await refreshBoard();
+    await refreshBoard(true);
   } catch (error) {
     showError('run-error', error.message);
   }
@@ -393,7 +384,7 @@ function openChat(id) {
 }
 $('show-chat').addEventListener('click', () => {
   const run = board.runs.find((item) => item.id === current) || board.runs[0];
-  if (!run) return showError('compose-error', 'Чат проекта появится после первого запуска.');
+  if (!run) return toast('Чат проекта появится после первого запуска.');
   openChat(run.id);
 });
 $('refresh-models').addEventListener('click', () => refreshRuntime(true));
@@ -424,14 +415,12 @@ $('reset-suggestions').addEventListener('click', () => {
 function addModel() {
   const model = $('model-input').value.trim();
   if (!/^[\w.-]+\/[\w./:@#-]{1,140}$/.test(model)) {
-    return showError('compose-error', 'Введи ID модели в формате provider/model.');
-  }
-  if (!pickedModels.has(model) && pickedModels.size >= 4) {
-    return showError('compose-error', 'Выбери до четырёх моделей для анализа.');
+    return showError('team-error', 'Введи ID модели в формате provider/model.');
   }
   customModels = [...new Set([...customModels, model])];
   pickedModels.add(model);
   $('model-input').value = '';
+  showError('team-error');
   showError('compose-error');
   renderModels();
   renderPlan();
@@ -447,6 +436,7 @@ $('model-input').addEventListener('keydown', (event) => {
 $('plan').addEventListener('submit', async (event) => {
   event.preventDefault();
   showError('compose-error');
+  if (submitting || $('start').disabled) return;
   submitting = true;
   renderPlan();
   const project = $('project').value.trim();
@@ -455,7 +445,7 @@ $('plan').addEventListener('submit', async (event) => {
     const run = await api('runs', {
       project, goal: $('goal').value,
       lead: { provider, model: $(provider === 'codex' ? 'codex-model' : 'open-lead').value.trim() },
-      models: [...pickedModels], dotRoles: [...pickedRoles],
+      models: extraModels(), dotRoles: [...pickedRoles], profiles: [...pickedProfiles],
       edit: $('edit').checked, codexAdvisor: $('codex-advisor').checked,
       codexModel: $('codex-model').value.trim(), skills: [...pickedSkills],
       codexEffort: $('codex-effort').value,
@@ -464,7 +454,7 @@ $('plan').addEventListener('submit', async (event) => {
     });
     localStorage.setItem('agent-board-project', project);
     navigate('run', run.id);
-    await refreshBoard();
+    await refreshBoard(true);
   } catch (error) {
     showError('compose-error', error.message);
   } finally {
@@ -484,7 +474,11 @@ $('reuse').addEventListener('click', () => {
   $('edit').checked = lead.mode === 'edit';
   $('fallback').checked = run.fallbackModel != null;
   $('fallback-model').value = run.fallbackModel || '';
-  const advisors = run.tasks.filter((task) => task.mode === 'review');
+  const advisors = run.tasks.filter((task) => task.mode === 'review' && !task.profileId);
+  pickedProfiles.clear();
+  const used = run.tasks.filter((task) => task.profileId);
+  for (const task of used) if (board.profiles.some((item) => item.id === task.profileId)) pickedProfiles.add(task.profileId);
+  if (pickedProfiles.size !== used.length) toast('Удалённые профили не добавлены. Проверь состав команды.');
   $('codex-advisor').checked = advisors.some((task) => task.provider === 'codex');
   const codexTask = lead.provider === 'codex' ? lead : advisors.find((task) => task.provider === 'codex');
   if (lead.provider !== 'codex') $('codex-model').value = codexTask?.model || '';
@@ -532,7 +526,7 @@ $('import').addEventListener('submit', async (event) => {
     }
     await api('dot', { id: current, report });
     $('dot-json').value = '';
-    await refreshBoard();
+    await refreshBoard(true);
   } catch (error) {
     showError('run-error', error.message);
   }
@@ -555,8 +549,12 @@ async function loadRepositories() {
   }
 }
 
-$('github-picker').addEventListener('toggle', () => {
-  if ($('github-picker').open) loadRepositories();
+$('github-toggle').addEventListener('click', () => {
+  $('github-picker').hidden = !$('github-picker').hidden;
+  if (!$('github-picker').hidden) {
+    $('github-repository').focus();
+    loadRepositories();
+  }
 });
 $('github-checkout').addEventListener('click', async () => {
   const repository = $('github-repository').value.trim();
@@ -566,7 +564,8 @@ $('github-checkout').addEventListener('click', async () => {
   try {
     const result = await api('github/checkout', { repository });
     $('project').value = result.project;
-    $('github-status').textContent = 'Рабочая копия выбрана для команды.';
+    $('github-picker').hidden = true;
+    toast('Рабочая копия подключена.');
   } catch (error) {
     $('github-status').textContent = error.message;
   } finally {
@@ -580,33 +579,345 @@ $('github-repository').addEventListener('keydown', (event) => {
   }
 });
 
-function renderSkills() {
-  const filter = $('skill-filter').value.toLowerCase().trim();
-  $('skills-count').textContent = pickedSkills.size ? `Выбрано: ${pickedSkills.size}` : `${skillCatalog.length} доступно`;
-  const rows = skillCatalog.filter((skill) => `${skill.id} ${skill.description}`.toLowerCase().includes(filter)).map((skill) => {
-    const row = node('div', 'skill-choice');
-    row.append(checkbox(skill.id, pickedSkills.has(skill.id), (checked) => {
-      if (checked && pickedSkills.size >= 5) {
-        showError('compose-error', 'Можно добавить в контекст до пяти навыков. Весь каталог остаётся доступен.');
-        return renderSkills();
-      }
-      if (checked) pickedSkills.add(skill.id);
-      else pickedSkills.delete(skill.id);
-      showError('compose-error');
-      $('skills-count').textContent = pickedSkills.size ? `Выбрано: ${pickedSkills.size}` : `${skillCatalog.length} доступно`;
-      requestSuggestions();
-    }, skill.description), button('Читать', 'text-btn', async () => {
-      try {
-        const details = await api('skill?' + new URLSearchParams({ id: skill.id }));
-        $('skill-preview').textContent = details.text;
-        $('skill-preview').hidden = false;
-      } catch (error) {
-        showError('compose-error', error.message);
-      }
+function extraModels() {
+  return [...pickedModels].filter((model) => $('lead').value !== 'opencode' || model !== $('open-lead').value.trim());
+}
+
+function drawRoster(openLead) {
+  const withCodex = openLead && $('codex-advisor').checked;
+  const advisors = extraModels();
+  const profiles = board.profiles.filter((item) => pickedProfiles.has(item.id));
+  const dots = pickedRoles.size + profiles.filter((item) => item.provider === 'dot').length;
+  const total = 1 + Number(withCodex) + advisors.length + pickedRoles.size + profiles.length;
+  const local = total - dots - 1;
+  const leader = $('lead').value;
+  const model = $(openLead ? 'open-lead' : 'codex-model').value.trim();
+  const effort = !openLead && $('codex-effort').value;
+  const edit = $('edit').checked;
+  const rows = [];
+  function row(provider, title, caption, info, change, badge = '') {
+    const item = button('', 'roster-row', change);
+    const mark = node('span', 'provider-icon');
+    mark.append(icon(provider));
+    const name = node('span', 'roster-name');
+    name.append(node('b', null, title));
+    if (badge) name.append(node('span', 'badge', badge));
+    if (caption) name.append(node('small', null, caption));
+    const status = node('span', 'roster-info', info);
+    item.append(mark, name, status, icon('right'));
+    rows.push(item);
+  }
+  const formatModel = (slug) => runtime?.codexModels?.find((item) => item.id === slug)?.name || slug;
+  const mainInfo = [formatModel(model) || 'По умолчанию', effort && effortNames[effort]].filter(Boolean).join(' · ');
+  row(leader, providerNames[leader], '', mainInfo, () => openDialog('lead-picker'), 'Ведущий');
+  if (withCodex) row('codex', 'Codex', '', formatModel($('codex-model').value) || 'По умолчанию',
+    () => openDialog('lead-picker'), 'Анализ');
+  if (!openLead || advisors.length) row('opencode', 'OpenCode', '',
+    advisors.length ? `Выбрано моделей · ${advisors.length}` : 'Выбрать модели', () => openTeam('open-tab'));
+  row('dot', 'Dot', '', pickedRoles.size ? `Выбрано ролей · ${pickedRoles.size}` : 'Выбрать роли',
+    () => openTeam('dot-tab'), '6.2 Astra · Ultra');
+  for (const profile of profiles) {
+    row(profile.provider, profile.name, '', [formatModel(profile.model), effortNames[profile.effort]].filter(Boolean).join(' · ') || 'По умолчанию',
+      () => editProfile(profile), providerNames[profile.provider]);
+    const line = node('div', 'custom-line');
+    line.append(rows.pop(), iconButton('close', `Убрать ${profile.name} из команды`, () => {
+      pickedProfiles.delete(profile.id);
+      renderProfiles();
+      renderPlan();
     }));
+    rows.push(line);
+  }
+  $('roster').replaceChildren(...rows);
+  $('roster').classList.toggle('has-custom', profiles.length > 0);
+  $('steps').textContent = [local && `Анализ (${local})`, dots && `Dot (${dots})`, edit ? 'Правки и проверка' : 'Итоговый отчёт'].filter(Boolean).join('  →  ');
+  $('team-count').textContent = total;
+  $('agent-count').textContent = `${total} / ${limits.team}`;
+  $('nav-agents').textContent = total;
+  $('toggle-roles').textContent = pickedRoles.size === board.dotRoles.length ? 'Снять выбор' : 'Выбрать все';
+  $('permission-text').textContent = edit ? 'Правки разрешены' : 'Только отчёт';
+  $('permission-text').parentElement.title = edit ? 'Нажми, чтобы запретить ведущему изменять проект' : 'Разрешить ведущему вносить правки в проект';
+  $('lock-icon').replaceChildren(icon(edit ? 'compose' : 'lock'));
+  const active = board.runs.find((run) => !['done', 'cancelled'].includes(run.status));
+  $('active-run').hidden = !active;
+  const error = total > limits.team ? `Лимит команды — ${limits.team} агента вместе с ведущим. Убери лишних помощников.` : '';
+  if (!$('team-picker').open || error || $('team-error').textContent.startsWith('Лимит')) showError('team-error', error);
+  const notice = error || (active ? 'Сначала заверши текущий запуск в чате.' :
+    (dots ? 'После запуска передай сообщение своему Dot. Отчёты загрузятся из файла.' : ''));
+  showError('plan-notice', notice);
+  $('start').disabled = submitting || Boolean(active || error);
+  $('start-label').textContent = submitting ? 'Запускаем…' : 'Запустить';
+  $('start').title = notice;
+}
+
+function openTeam(tab = 'profiles-tab') {
+  if (page !== 'compose') navigate('compose');
+  $('profile-search').value = '';
+  renderProfiles();
+  setTab($('team-picker').querySelector('.tabs'), tab);
+  openDialog('team-picker');
+  renderPlan();
+}
+$('show-team').onclick = () => openTeam();
+$('add-agent').onclick = () => openTeam();
+$('history-filter').oninput = renderRuns;
+$('history-status').onchange = renderRuns;
+$('codex-effort').addEventListener('change', renderPlan);
+if (window.desktopBoard) {
+  $('browse').hidden = false;
+  $('browse').onclick = async () => {
+    try {
+      const path = await window.desktopBoard.pickProject();
+      if (path) $('project').value = path;
+    } catch (error) { showError('compose-error', error.message); }
+  };
+}
+
+function updateProfileFields(effort) {
+  const provider = $('profile-provider').value;
+  const field = $('profile-model');
+  field.setAttribute('list', provider === 'codex' ? 'codex-models' : 'available-models');
+  field.placeholder = provider === 'codex' ? 'Из настроек Codex' : 'provider/model или из настроек OpenCode';
+  $('profile-dot').hidden = provider !== 'dot';
+  $('profile-model-row').hidden = provider === 'dot';
+  $('profile-effort-row').hidden = provider !== 'codex';
+  renderEfforts('profile-effort', field.value.trim(), effort ?? modelEffort(preferences.codexEfforts, field.value.trim()));
+  $('profile-skills').textContent = profileSkills.size ? `Личные навыки · ${profileSkills.size}` : '+ Личные навыки';
+}
+
+function editProfile(profile, clone = false) {
+  editing = clone ? null : profile?.id;
+  $('profile-title').textContent = editing ? 'Настроить агента' : 'Новый агент';
+  $('save-profile').textContent = editing ? 'Сохранить' : 'Сохранить и добавить';
+  $('profile-name').value = clone ? '' : profile?.name || '';
+  const tab = $('team-picker').querySelector('.tabs').dataset.value;
+  $('profile-provider').value = profile?.provider || ({ 'dot-tab': 'dot', 'open-tab': 'opencode' }[tab] || 'codex');
+  $('profile-model').value = profile?.model || '';
+  $('profile-brief').value = profile?.brief || '';
+  profileSkills.clear();
+  for (const skill of profile?.skills || []) profileSkills.add(skill);
+  showError('profile-error');
+  updateProfileFields(profile?.effort);
+  openDialog('profile-dialog', 'profile-name');
+}
+
+$('new-profile').onclick = () => editProfile();
+$('profile-provider').onchange = () => {
+  $('profile-model').value = '';
+  updateProfileFields();
+};
+$('profile-model').oninput = () => updateProfileFields();
+$('profile-search').oninput = renderProfiles;
+$('profile-form').onsubmit = async (event) => {
+  event.preventDefault();
+  $('save-profile').disabled = true;
+  try {
+    const item = await api('library', {
+      kind: 'profile', id: editing || undefined, name: $('profile-name').value,
+      provider: $('profile-provider').value, brief: $('profile-brief').value, model: $('profile-model').value.trim(),
+      effort: $('profile-effort').value, skills: [...profileSkills],
+    });
+    if (!editing) pickedProfiles.add(item.id);
+    $('profile-search').value = '';
+    await refreshBoard(true);
+    $('profile-dialog').close();
+    setTab($('team-picker').querySelector('.tabs'), 'profiles-tab');
+  } catch (error) {
+    showError('profile-error', error.message);
+  } finally { $('save-profile').disabled = false; }
+};
+
+function removeItem(kind, item) {
+  $('remove-title').textContent = `Удалить «${item.name}»?`;
+  $('remove-info').textContent = kind === 'profile'
+    ? 'Агент исчезнет из сохранённых наборов. Уже запущенные задачи и отчёты сохранятся.'
+    : 'Выбранные сейчас агенты и навыки останутся в задаче.';
+  $('remove-confirm').onclick = async () => {
+    try {
+      await api('library', { kind, id: item.id, remove: true });
+      if (kind === 'profile') pickedProfiles.delete(item.id);
+      await refreshBoard(true);
+      $('remove-dialog').close();
+    } catch (error) { $('remove-info').textContent = error.message; }
+  };
+  openDialog('remove-dialog');
+}
+
+function renderProfiles() {
+  const term = $('profile-search').value.toLowerCase().trim();
+  $('profile-search').hidden = board.profiles.length < 6 && !term;
+  const items = board.profiles.filter((item) => [item.name, item.model, item.provider, item.brief].join(' ').toLowerCase().includes(term));
+  const rows = items.map((item) => {
+    const row = node('div', 'choice-row');
+    const info = [providerNames[item.provider], item.model, effortNames[item.effort], item.skills.length && `Навыки · ${item.skills.length}`].filter(Boolean).join(' · ');
+    row.append(checkbox(item.name, pickedProfiles.has(item.id), (checked) => {
+      if (checked) pickedProfiles.add(item.id);
+      else pickedProfiles.delete(item.id);
+      renderPlan();
+    }, info), iconButton('compose', 'Изменить', () => editProfile(item)),
+    iconButton('copy', 'Дублировать', () => editProfile(item, true)),
+    iconButton('trash', 'Удалить', () => removeItem('profile', item)));
     return row;
   });
-  $('skills-list').replaceChildren(...(rows.length ? rows : [node('p', 'muted', 'Навыки не найдены.')]));
+  $('profiles').replaceChildren(...(rows.length ? rows : [node('p', 'empty', term ? 'Роль не найдена.' : 'Здесь будут твои роли Codex, Dot и OpenCode.')]));
+}
+
+function openPresets() {
+  if (page !== 'compose') navigate('compose');
+  showError('preset-error');
+  openDialog('presets-dialog');
+}
+$('save-team').onclick = openPresets;
+$('show-presets').onclick = openPresets;
+$('preset-form').onsubmit = async (event) => {
+  event.preventDefault();
+  $('save-preset').disabled = true;
+  try {
+    await api('library', { kind: 'preset', name: $('preset-name').value, profiles: [...pickedProfiles],
+      dotRoles: [...pickedRoles], models: extraModels(), skills: [...pickedSkills], autoSkills: $('auto-skills').checked });
+    $('preset-name').value = '';
+    showError('preset-error');
+    await refreshBoard(true);
+  } catch (error) { showError('preset-error', error.message); }
+  finally { $('save-preset').disabled = false; }
+};
+
+function renderPresets() {
+  const rows = board.presets.map((item) => {
+    const row = node('div', 'choice-row');
+    const use = button(item.name, 'preset-title', () => {
+      const template = [[pickedProfiles, item.profiles], [pickedRoles, item.dotRoles], [pickedModels, item.models],
+        [pickedSkills, item.skills], [ignoredSkills, []]];
+      for (const [picked, ids] of template) {
+        picked.clear();
+        ids.forEach((id) => picked.add(id));
+      }
+      $('auto-skills').checked = item.autoSkills;
+      renderRoles();
+      renderModels();
+      renderProfiles();
+      renderPlan();
+      requestSuggestions();
+      $('presets-dialog').close();
+      toast(`Выбран набор «${item.name}»`);
+    });
+    use.append(node('small', null, `Помощники · ${item.profiles.length + item.dotRoles.length + item.models.length}    Навыки · ${item.skills.length}${item.autoSkills ? ' + авто' : ''}`));
+    row.append(use, iconButton('trash', 'Удалить набор', () => removeItem('preset', item)));
+    return row;
+  });
+  $('presets').replaceChildren(...(rows.length ? rows : [node('p', 'empty', 'Сохранённые наборы будут здесь.')]));
+}
+
+function shortSkill(id) {
+  const [scope, name] = id.split(':');
+  return name && (scope === name || /^app-[a-f0-9]{28,}$/.test(scope)) ? name : id;
+}
+
+function activeSkills() {
+  if (skillScope === 'profile') return new Set(profileSkills);
+  return new Set([...pickedSkills, ...suggestedSkills.map((item) => item.id)]);
+}
+
+function openSkills(scope = 'task', tab = 'all') {
+  if (scope === 'task' && page !== 'compose') navigate('compose');
+  skillScope = scope;
+  $('skills-title').textContent = scope === 'profile' ? 'Личные навыки агента' : 'Навыки команды';
+  $('auto-area').hidden = scope === 'profile';
+  $('skill-filter').value = '';
+  showError('skills-error');
+  setTab($('skill-tabs'), tab);
+  openDialog('skills-picker', 'skill-filter');
+  if (!libraryReady) loadSkills();
+}
+$('skills-picker').onclose = () => {
+  if (skillScope === 'profile') updateProfileFields($('profile-effort').value);
+  skillScope = 'task';
+};
+$('open-skills').onclick = () => openSkills();
+$('show-skills').onclick = () => openSkills();
+$('profile-skills').onclick = () => openSkills('profile');
+$('skill-tabs').addEventListener('tabchange', renderSkills);
+$('refresh-skills').onclick = () => loadSkills();
+$('skill-filter').oninput = renderSkills;
+$('clear-skills').onclick = () => {
+  if (skillScope === 'profile') profileSkills.clear();
+  else {
+    pickedSkills.clear();
+    ignoredSkills.clear();
+    $('auto-skills').checked = false;
+    requestSuggestions();
+  }
+  renderSkills();
+};
+
+function setSkill(ids, checked) {
+  const personal = skillScope === 'profile';
+  const selection = personal ? profileSkills : pickedSkills;
+  for (const id of ids) {
+    if (checked) selection.add(id);
+    else selection.delete(id);
+    if (!personal) {
+      if (!checked && $('auto-skills').checked) ignoredSkills.add(id);
+      else ignoredSkills.delete(id);
+    }
+  }
+  if (!personal) requestSuggestions();
+  renderSkills();
+}
+
+async function favoriteSkill(skill) {
+  const ids = new Set(preferences.favorites);
+  if (ids.has(skill.id)) ids.delete(skill.id);
+  else ids.add(skill.id);
+  try {
+    preferences = await api('settings', { favorites: [...ids] });
+    renderSkills();
+  } catch (error) { showError('skills-error', error.message); }
+}
+
+async function readSkill(skill) {
+  try {
+    const details = await api('skill?' + new URLSearchParams({ id: skill.id }));
+    $('skill-title').textContent = skill.id;
+    $('skill-preview').textContent = details.text;
+    openDialog('skill-reader');
+    $('skill-preview').scrollTop = 0;
+  } catch (error) { showError('skills-error', error.message); }
+}
+
+function renderSkills() {
+  const filter = $('skill-filter').value.toLowerCase().trim();
+  const tab = $('skill-tabs').dataset.value;
+  const chosen = activeSkills();
+  const favorites = new Set(preferences.favorites);
+  const known = new Set(skillCatalog.map((skill) => skill.id));
+  const missing = [...chosen].filter((id) => !known.has(id)).map((id) => ({ id, missing: true }));
+  const shown = [...missing, ...skillCatalog].filter((skill) =>
+    (tab !== 'favorite' || favorites.has(skill.id)) && (tab !== 'selected' || chosen.has(skill.id)) &&
+    `${skill.id} ${skill.description || ''}`.toLowerCase().includes(filter));
+  $('skills-count').textContent = `${chosen.size} / ${skillCatalog.length}`;
+  $('select-skills').disabled = !shown.some((skill) => !skill.missing && !chosen.has(skill.id));
+  $('select-skills').onclick = () => setSkill(shown.filter((skill) => !skill.missing).map((skill) => skill.id), true);
+  $('clear-skills').disabled = !chosen.size;
+  const scroll = $('skills-list').scrollTop;
+  const focused = document.activeElement?.closest('[data-skill]');
+  const rows = shown.map((skill) => {
+    const row = node('div', 'choice-row');
+    row.dataset.skill = skill.id;
+    const auto = skillScope === 'task' && !pickedSkills.has(skill.id) && chosen.has(skill.id);
+    const description = skill.missing ? 'Нет в каталоге. Убери навык или обнови список.' : skill.description;
+    row.append(checkbox(shortSkill(skill.id), chosen.has(skill.id), (checked) => setSkill([skill.id], checked), description));
+    if (auto) row.append(node('span', 'badge', 'Авто'));
+    const favorite = iconButton('star', favorites.has(skill.id) ? 'Убрать из избранного' : 'Добавить в избранное', () => favoriteSkill(skill));
+    favorite.setAttribute('aria-pressed', favorites.has(skill.id));
+    if (!skill.missing || favorites.has(skill.id)) row.append(favorite);
+    if (!skill.missing) row.append(iconButton('book', 'Прочитать SKILL.md', () => readSkill(skill)));
+    return row;
+  });
+  const empty = tab === 'favorite' ? 'Нажми звезду рядом с навыком, чтобы добавить его сюда.' :
+    tab === 'selected' && !chosen.size ? 'Пока ничего не выбрано.' : 'Нет подходящих навыков.';
+  $('skills-list').replaceChildren(...(rows.length ? rows : [node('p', 'empty', libraryReady ? empty : 'Открываем каталог…')]));
+  $('skills-list').scrollTop = scroll;
+  if (focused) rows.find((row) => row.dataset.skill === focused.dataset.skill)?.querySelector('input').focus({ preventScroll: true });
 }
 
 async function loadSkills() {
@@ -614,80 +925,187 @@ async function loadSkills() {
   try {
     const result = await api('skills');
     skillCatalog = result.skills;
+    libraryReady = true;
+    $('nav-skills').textContent = skillCatalog.length;
     renderSkills();
     requestSuggestions();
   } catch (error) {
-    showError('compose-error', error.message);
-  } finally {
-    $('refresh-skills').disabled = false;
-  }
+    showError($('skills-picker').open ? 'skills-error' : 'compose-error', error.message);
+  } finally { $('refresh-skills').disabled = false; }
 }
 
-$('skills-picker').addEventListener('toggle', () => {
-  if ($('skills-picker').open && !skillCatalog.length) loadSkills();
-});
-$('refresh-skills').addEventListener('click', loadSkills);
-$('skill-filter').addEventListener('input', renderSkills);
-
 function renderSkillPicks() {
-  const manual = [...pickedSkills].map((id) => ({ id, reason: 'Выбран вручную', manual: true }));
-  const automatic = suggestedSkills.filter((skill) => !pickedSkills.has(skill.id) && !ignoredSkills.has(skill.id));
-  const chips = [...manual, ...automatic].slice(0, 5).map((skill) => {
+  suggestedSkills = suggestedSkills.filter((skill) => !pickedSkills.has(skill.id) && !ignoredSkills.has(skill.id));
+  const manual = [...pickedSkills].map((id) => ({ id, reason: 'Выбран вручную' }));
+  const all = [...manual, ...suggestedSkills];
+  const chips = all.slice(0, 4).map((skill) => {
     const chip = node('span', 'skill-chip');
     chip.title = skill.reason;
-    const remove = button('×', 'skill-remove', () => {
-      if (skill.manual) {
-        pickedSkills.delete(skill.id);
-        renderSkills();
-      } else {
-        ignoredSkills.add(skill.id);
-      }
-      requestSuggestions();
-    });
-    remove.setAttribute('aria-label', `Убрать навык ${skill.id}`);
-    chip.append(node('span', null, skill.id), remove);
+    chip.append(node('span', null, shortSkill(skill.id)), iconButton('close', `Убрать навык ${skill.id}`, () => setSkill([skill.id], false)));
     return chip;
   });
+  if (all.length > chips.length) chips.push(button(`+${all.length - chips.length}`, 'pill', () => openSkills('task', 'selected')));
   $('skill-picks').replaceChildren(...chips);
+  $('skill-state').textContent = [all.length || '', $('auto-skills').checked && 'Авто'].filter(Boolean).join(' · ') || '+';
   $('reset-suggestions').hidden = !ignoredSkills.size || !$('auto-skills').checked;
+  if ($('skills-picker').open && skillScope === 'task') renderSkills();
 }
 
 function requestSuggestions() {
   clearTimeout(suggestionTimer);
   const version = ++suggestionVersion;
   const goal = $('goal').value.trim();
-  if (!$('auto-skills').checked || !goal || pickedSkills.size === 5) {
+  if (!$('auto-skills').checked || !goal) {
     suggestedSkills = [];
     renderSkillPicks();
-    $('skill-hint').textContent = !$('auto-skills').checked ? 'Автоподбор для этой задачи выключен.'
-      : pickedSkills.size === 5 ? 'В контексте уже пять навыков.'
-        : 'Навыки появятся после описания задачи.';
+    $('skill-hint').textContent = !$('auto-skills').checked ? 'Доступен ручной выбор из всего каталога.'
+      : `По описанию задачи подберём до ${preferences.skillLimit} навыков. Ручной выбор без ограничения.`;
     return;
   }
   renderSkillPicks();
-  $('skill-hint').textContent = 'Подбираем навыки по описанию…';
+  $('skill-hint').textContent = 'Ищем подходящие навыки…';
   suggestionTimer = setTimeout(async () => {
     try {
       const result = await api('skills/suggest', { goal, manual: [...pickedSkills], ignored: [...ignoredSkills] });
       if (version !== suggestionVersion) return;
-      const changed = suggestedSkills.map((skill) => skill.id).join() !== result.skills.map((skill) => skill.id).join();
       suggestedSkills = result.skills;
       renderSkillPicks();
-      $('skill-hint').textContent = suggestedSkills.length ? `Подобрано автоматически: ${suggestedSkills.length}.`
-        : 'В каталоге нет подходящих навыков для этого описания.';
-      if (changed && suggestedSkills.length) {
-        const strip = $('skill-strip');
-        strip.classList.remove('skills-found');
-        void strip.offsetWidth;
-        strip.classList.add('skills-found');
-      }
+      $('skill-hint').textContent = suggestedSkills.length ? `Подобрано автоматически · ${suggestedSkills.length}` :
+        'Дополнительных совпадений по описанию нет.';
     } catch (error) {
       if (version === suggestionVersion) $('skill-hint').textContent = error.message;
     }
   }, 250);
 }
 
+const lightMode = matchMedia('(prefers-color-scheme: light)');
+lightMode.addEventListener('change', () => setAppearance(page === 'settings' ? readForm() : preferences));
+function setAppearance(values) {
+  const root = document.documentElement;
+  for (const key of ['accent', 'font', 'size', 'density', 'motion', 'sidebar', 'wave', 'recent', 'shortcuts']) {
+    root.dataset[key] = values[key];
+  }
+  root.dataset.theme = values.theme === 'system' ? (lightMode.matches ? 'light' : 'graphite') : values.theme;
+  window.desktopBoard?.setTheme(root.dataset.theme);
+  $('toggle-sidebar').setAttribute('aria-expanded', values.sidebar);
+  for (const dot of $('swatches').children) dot.setAttribute('aria-pressed', dot.dataset.accent === values.accent);
+}
+
+function readForm() {
+  return Object.fromEntries(Object.entries(preferenceFields).map(([field, id]) => {
+    const input = $(id);
+    const type = typeof defaultPreferences[field];
+    return [field, type === 'boolean' ? input.checked : type === 'number' ? Number(input.value) : input.value.trim()];
+  }));
+}
+
+for (const [field, max] of [['pref-skill-limit', limits.suggestions], ['pref-parallelism', limits.parallelism]]) {
+  for (let i = 1; i <= max; i++) $(field).append(new Option(String(i), String(i)));
+}
+for (const [id, label] of Object.entries({ neutral: 'Монохром', mint: 'Мята', blue: 'Голубой', peach: 'Персик', lilac: 'Сирень' })) {
+  const swatch = button('', 'swatch', () => {
+    $('pref-accent').value = id;
+    setAppearance(readForm());
+  });
+  swatch.title = label;
+  swatch.setAttribute('aria-label', label);
+  swatch.dataset.accent = id;
+  $('swatches').append(swatch);
+}
+$('appearance').onchange = () => setAppearance(readForm());
+$('toggle-sidebar').onclick = async () => {
+  if (page === 'settings') {
+    $('pref-sidebar').checked = !$('pref-sidebar').checked;
+    return setAppearance(readForm());
+  }
+  try {
+    preferences = await api('settings', { sidebar: !preferences.sidebar });
+    setAppearance(preferences);
+  } catch (error) { toast(error.message); }
+};
+
+function renderCommands() {
+  const phrase = $('command-query').value.toLowerCase().trim();
+  const actions = [
+    ['Новая задача', 'compose', () => { navigate('compose'); $('goal').focus(); }],
+    ['Добавить агента', 'agents', () => openTeam()],
+    ['Настроить ведущего', 'codex', () => { navigate('compose'); openDialog('lead-picker'); }],
+    ['Выбрать роли Dot', 'dot', () => openTeam('dot-tab')],
+    ['Выбрать модели OpenCode', 'opencode', () => openTeam('open-tab')],
+    ['Выбрать навыки', 'layers', () => openSkills()],
+    ['Мои наборы', 'bookmark', openPresets],
+    ['История запусков', 'clock', () => navigate('history')],
+    ['Настройки', 'settings', () => navigate('settings')],
+    ...board.runs.map((run) => [run.name + ' · ' + run.goal, 'chat', () => navigate('run', run.id)]),
+  ].filter(([title]) => title.toLowerCase().includes(phrase));
+  const rows = actions.slice(0, 40).map(([title, type, act]) => {
+    const entry = button('', 'command', () => { $('commands-dialog').close(); act(); });
+    entry.append(icon(type), node('span', null, title));
+    return entry;
+  });
+  $('commands').replaceChildren(...(rows.length ? rows : [node('p', 'empty', 'Ничего не найдено.')]));
+  $('commands').scrollTop = 0;
+}
+$('open-commands').onclick = () => {
+  $('command-query').value = '';
+  renderCommands();
+  openDialog('commands-dialog', 'command-query');
+};
+$('command-query').oninput = renderCommands;
+$('commands-dialog').onkeydown = (event) => {
+  const items = [$('command-query'), ...$('commands').querySelectorAll('button')];
+  if (event.key === 'Enter' && event.target === items[0]) {
+    event.preventDefault();
+    items[1]?.click();
+  }
+  const increment = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+  if (increment) {
+    event.preventDefault();
+    items[(items.indexOf(event.target) + increment + items.length) % items.length].focus();
+  }
+};
+document.addEventListener('keydown', (event) => {
+  if (!preferences.shortcuts || !event.ctrlKey || event.isComposing || event.repeat || document.querySelector('dialog[open]')) return;
+  if (event.code === 'KeyK') {
+    event.preventDefault();
+    $('open-commands').click();
+  } else if (event.key === 'Enter') {
+    if (page === 'compose' && !$('start').disabled && event.target !== $('github-repository')) {
+      event.preventDefault();
+      $('plan').requestSubmit();
+    } else if (page === 'run' && event.target === $('chat-text') && !$('chat-send').disabled) {
+      event.preventDefault();
+      $('chat-form').requestSubmit();
+    }
+  }
+});
+$('chat-search').oninput = () => renderChat();
+$('export-run').onclick = () => {
+  const run = board.runs.find((item) => item.id === current);
+  if (!run) return;
+  const lines = ['# ' + run.name, run.goal, date.format(new Date(run.created)), statusNames[run.status]];
+  if (run.skills?.length) lines.push('## Навыки', run.skills.map((skill) => skill.id).join(', '));
+  for (const task of [...run.tasks, ...(run.chatTasks || [])]) {
+    lines.push('## ' + task.name, [providerNames[task.provider], task.model, task.effort, statusNames[task.status]].filter(Boolean).join(' · '));
+    if (task.sessionId) lines.push('Сессия CLI · ' + task.sessionId);
+    if (task.provider === 'dot') {
+      lines.push(task.dotAgentId ? 'ID по данным Dot · ' + task.dotAgentId : 'ID агента не передан.');
+      if (!task.dotParametersReported) lines.push('Модель и уровень указаны по запросу, Dot не передал параметры запуска.');
+    }
+    if (task.question) lines.push(task.question);
+    if (task.report || task.error) lines.push(task.report || task.error);
+  }
+  const link = node('a');
+  link.href = URL.createObjectURL(new Blob([lines.join('\n\n')], { type: 'text/markdown;charset=utf-8' }));
+  link.download = `Agent-Board-${run.id.slice(0, 8)}.md`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+};
+
 const preferenceFields = {
+  theme: 'pref-theme', accent: 'pref-accent', font: 'pref-font', size: 'pref-size', density: 'pref-density',
+  sidebar: 'pref-sidebar', wave: 'pref-wave', recent: 'pref-recent', chatScroll: 'pref-chat-scroll',
+  showTime: 'pref-show-time', shortcuts: 'pref-shortcuts',
   autoSkills: 'pref-auto-skills', skillLimit: 'pref-skill-limit',
   leadProvider: 'pref-lead', codexModel: 'pref-codex', openModel: 'pref-opencode',
   fallback: 'pref-fallback', fallbackModel: 'pref-fallback-model',
@@ -705,7 +1123,7 @@ function applyPreferences(next, initial = false) {
     if (initial || $(id)[key] === preferences[field]) $(id)[key] = next[field];
   }
   preferences = next;
-  document.documentElement.dataset.motion = next.motion;
+  setAppearance(next);
   renderPlan();
   requestSuggestions();
 }
@@ -716,6 +1134,7 @@ function fillSettings(values) {
     if (input.type === 'checkbox') input.checked = values[field];
     else input.value = values[field];
   }
+  setAppearance(values);
   settingsEfforts.clear();
   for (const [model, effort] of Object.entries(values.codexEfforts)) settingsEfforts.set(model, effort);
   renderSettingsControls();
@@ -743,11 +1162,7 @@ $('reset-settings').addEventListener('click', () => {
 $('settings-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   $('save-settings').disabled = true;
-  const values = Object.fromEntries(Object.entries(preferenceFields).map(([field, id]) => {
-    const input = $(id);
-    const type = typeof defaultPreferences[field];
-    return [field, type === 'boolean' ? input.checked : type === 'number' ? Number(input.value) : input.value.trim()];
-  }));
+  const values = readForm();
   values.codexEfforts = Object.fromEntries(settingsEfforts);
   try {
     const saved = await api('settings', values);
@@ -766,12 +1181,18 @@ function renderChat(older = false) {
   const priorTop = feed.scrollTop;
   const nearEnd = priorHeight - feed.clientHeight - priorTop < 50;
   const messages = [...new Map([...earlierMessages, ...chatMessages].map((message) => [message.id, message])).values()];
-  const entries = messages.map((message) => {
+  const term = $('chat-search').value.toLowerCase().trim();
+  const entries = messages.filter((message) =>
+    [message.author, message.to, message.text].join(' ').toLowerCase().includes(term)).map((message) => {
     const entry = node('article', `chat-entry chat-${message.kind}`);
     const header = node('header');
     header.append(node('b', null, message.author));
     if (message.to) header.append(node('span', null, `→ ${message.to}`));
-    header.append(node('time', null, time.format(new Date(message.at))));
+    if (preferences.showTime) header.append(node('time', null, time.format(new Date(message.at))));
+    header.append(iconButton('copy', 'Скопировать сообщение', async () => {
+      try { await navigator.clipboard.writeText(message.text); toast('Сообщение скопировано'); }
+      catch { toast('Нет доступа к буферу обмена.'); }
+    }));
     entry.append(header, messageText('p', null, message.text));
     if (message.kind === 'browser' && message.url) {
       const open = node('a', 'quiet', 'Открыть в браузере ↗');
@@ -788,9 +1209,9 @@ function renderChat(older = false) {
     }
     return entry;
   });
-  feed.replaceChildren(...(entries.length ? entries : [node('p', 'muted', 'Здесь появятся сообщения участников.')]));
+  feed.replaceChildren(...(entries.length ? entries : [node('p', 'muted', term ? 'Среди загруженных сообщений совпадений нет.' : 'Здесь появятся сообщения участников.')]));
   if (older) feed.scrollTop = feed.scrollHeight - priorHeight + priorTop;
-  else feed.scrollTop = nearEnd ? feed.scrollHeight : priorTop;
+  else feed.scrollTop = nearEnd && preferences.chatScroll && !term ? feed.scrollHeight : priorTop;
   $('chat-older').hidden = !chatMore;
 }
 
@@ -810,6 +1231,11 @@ async function refreshChat(older = false) {
       earlierMessages = [...result.messages, ...earlierMessages];
       chatMore = result.more;
     } else {
+      if (earlierMessages.length) {
+        const first = result.messages[0]?.id;
+        const split = chatMessages.findIndex((item) => item.id === first);
+        if (split > 0) earlierMessages.push(...chatMessages.slice(0, split));
+      }
       chatMessages = result.messages;
       if (!earlierMessages.length) chatMore = result.more;
     }
@@ -829,7 +1255,7 @@ $('chat-form').addEventListener('submit', async (event) => {
     await api('chat', { id: run, text: $('chat-text').value, target: $('chat-target').value,
       reply: !$('chat-reply').disabled && $('chat-reply').checked });
     if (current === run) $('chat-text').value = '';
-    await refreshBoard();
+    await refreshBoard(true);
   } catch (error) {
     showError('chat-error', error.message);
   } finally {
@@ -838,5 +1264,5 @@ $('chat-form').addEventListener('submit', async (event) => {
 });
 
 renderPlan();
-await Promise.all([refreshBoard(), refreshRuntime()]);
-setInterval(refreshBoard, 1250);
+await Promise.all([refreshBoard(), refreshRuntime(), loadSkills()]);
+setInterval(() => refreshBoard(), 1250);

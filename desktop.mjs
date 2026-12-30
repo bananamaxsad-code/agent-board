@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, Menu, nativeTheme, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, shell } from 'electron';
 import { once } from 'node:events';
 import { constants, copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -39,7 +39,6 @@ async function open() {
   if (!backend.server.listening) await once(backend.server, 'listening');
   const origin = `http://127.0.0.1:${backend.server.address().port}`;
 
-  nativeTheme.themeSource = 'dark';
   Menu.setApplicationMenu(null);
   window = new BrowserWindow({
     width: 1400,
@@ -47,11 +46,11 @@ async function open() {
     minWidth: 720,
     minHeight: 610,
     show: false,
-    backgroundColor: '#0a0a0a',
+    backgroundColor: '#101011',
     titleBarStyle: 'hidden',
-    titleBarOverlay: { color: '#0a0a0a', symbolColor: '#eeeeee', height: 49 },
+    titleBarOverlay: { color: '#101011', symbolColor: '#eeeeee', height: 49 },
     icon: join(sourceDir, 'build', 'icon.ico'),
-    webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true },
+    webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true, preload: join(sourceDir, 'preload.cjs') },
   });
   const isLocal = (url) => {
     try {
@@ -60,6 +59,19 @@ async function open() {
       return false;
     }
   };
+  const trusted = (event) => event.sender === window.webContents &&
+    event.senderFrame === window.webContents.mainFrame && isLocal(event.senderFrame.url);
+  ipcMain.handle('pick-project', async (event) => {
+    if (!trusted(event)) return '';
+    const selected = await dialog.showOpenDialog(window, { title: 'Выбрать проект', properties: ['openDirectory'] });
+    return selected.filePaths[0] || '';
+  });
+  ipcMain.on('titlebar-theme', (event, theme) => {
+    if (!trusted(event)) return;
+    const light = theme === 'light';
+    const color = light ? '#fafafa' : theme === 'black' ? '#000000' : '#101011';
+    window.setTitleBarOverlay({ color, symbolColor: light ? '#17171a' : '#eeeeee' });
+  });
   window.webContents.session.setPermissionRequestHandler((contents, permission, callback) => {
     callback(isLocal(contents.getURL()) && permission === 'clipboard-sanitized-write');
   });

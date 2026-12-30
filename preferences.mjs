@@ -1,3 +1,5 @@
+export const limits = Object.freeze({ team: 64, parallelism: 12, suggestions: 32 });
+
 export const defaultPreferences = Object.freeze({
   autoSkills: true,
   skillLimit: 3,
@@ -9,6 +11,18 @@ export const defaultPreferences = Object.freeze({
   fallbackModel: '',
   parallelism: 2,
   motion: 'system',
+  theme: 'graphite',
+  accent: 'neutral',
+  font: 'manrope',
+  size: 14,
+  density: 'normal',
+  wave: true,
+  sidebar: true,
+  recent: true,
+  favorites: Object.freeze([]),
+  chatScroll: true,
+  showTime: true,
+  shortcuts: true,
   chatReply: true,
 });
 
@@ -44,11 +58,29 @@ function valid(key, value) {
     case 'autoSkills':
     case 'fallback':
     case 'chatReply':
+    case 'chatScroll':
+    case 'showTime':
+    case 'shortcuts':
+    case 'wave':
+    case 'sidebar':
+    case 'recent':
       return typeof value === 'boolean';
+    case 'favorites':
+      return Array.isArray(value) && value.every((id) => typeof id === 'string' && id.length <= 512);
+    case 'theme':
+      return ['graphite', 'black', 'light', 'system'].includes(value);
+    case 'font':
+      return ['manrope', 'onest', 'system'].includes(value);
+    case 'size':
+      return [13, 14, 15, 16].includes(value);
+    case 'density':
+      return ['normal', 'compact'].includes(value);
+    case 'accent':
+      return ['neutral', 'mint', 'blue', 'peach', 'lilac'].includes(value);
     case 'skillLimit':
-      return Number.isInteger(value) && value >= 1 && value <= 5;
+      return Number.isInteger(value) && value >= 1 && value <= limits.suggestions;
     case 'parallelism':
-      return Number.isInteger(value) && value >= 1 && value <= 4;
+      return Number.isInteger(value) && value >= 1 && value <= limits.parallelism;
     case 'leadProvider':
       return ['codex', 'opencode'].includes(value);
     case 'motion':

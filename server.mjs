@@ -58,8 +58,11 @@ async function getRuntime(refresh = false) {
 const files = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  '/ui.js': ['ui.js', 'text/javascript; charset=utf-8'],
   '/preferences.js': ['../preferences.mjs', 'text/javascript; charset=utf-8'],
   '/styles.css': ['styles.css', 'text/css; charset=utf-8'],
+  '/assets/manrope-latin.woff2': ['assets/manrope-latin.woff2', 'font/woff2'],
+  '/assets/manrope-cyrillic.woff2': ['assets/manrope-cyrillic.woff2', 'font/woff2'],
   '/assets/onest-latin.woff2': ['assets/onest-latin.woff2', 'font/woff2'],
   '/assets/onest-cyrillic.woff2': ['assets/onest-cyrillic.woff2', 'font/woff2'],
   '/assets/board-mark.png': ['assets/board-mark.png', 'image/png'],
@@ -70,7 +73,7 @@ function json(response, status, value) {
   response.end(JSON.stringify(value));
 }
 
-async function readJson(request) {
+async function readJson(request, maxBytes) {
   if (!/^application\/json(?:;|$)/i.test(request.headers['content-type'] || '')) {
     throw new RequestError('Ожидается тело запроса в формате JSON.', 415);
   }
@@ -78,7 +81,7 @@ async function readJson(request) {
   const chunks = [];
   for await (const chunk of request) {
     bytes += chunk.length;
-    if (bytes > 500_000) throw new RequestError('Слишком большой запрос.', 413);
+    if (bytes > maxBytes) throw new RequestError('Слишком большой запрос.', 413);
     chunks.push(chunk);
   }
   try {
@@ -118,7 +121,10 @@ export const server = createServer(async (request, response) => {
   const url = new URL(request.url, 'http://localhost');
   try {
     if (request.method === 'GET') {
-      if (url.pathname === '/api/board') return json(response, 200, board.snapshot());
+      if (url.pathname === '/api/board') {
+        if (url.searchParams.get('revision') === board.revision) return json(response, 200, null);
+        return json(response, 200, board.snapshot());
+      }
       if (url.pathname === '/api/runtime') return json(response, 200, await getRuntime());
       if (url.pathname === '/api/github') return json(response, 200, await listRepositories(dataDir));
       if (url.pathname === '/api/skills') return json(response, 200, { skills: skills.refresh() });
@@ -139,8 +145,12 @@ export const server = createServer(async (request, response) => {
     }
 
     if (request.method === 'POST') {
-      const body = await readJson(request);
+      const body = await readJson(request, url.pathname === '/api/dot' ? 6_000_000 : 500_000);
       switch (url.pathname) {
+        case '/api/library': {
+          const catalog = body.effort ? await getCodexCatalog() : [];
+          return json(response, 200, board.updateLibrary(body, catalog));
+        }
         case '/api/settings': {
           const catalog = body.codexEfforts ? await getCodexCatalog() : [];
           return json(response, 200, board.savePreferences(body, catalog));
@@ -152,7 +162,7 @@ export const server = createServer(async (request, response) => {
         case '/api/runs': {
           const project = await projectPath(body.project);
           const usesSavedEffort = Object.values(initialState.preferences.codexEfforts).some(Boolean);
-          const catalog = body.codexEffort || usesSavedEffort ? await getCodexCatalog() : [];
+          const catalog = body.codexEffort || usesSavedEffort || body.profiles?.length ? await getCodexCatalog() : [];
           const run = board.start(randomUUID(), project, body, catalog);
           return json(response, 201, { id: run.id });
         }
