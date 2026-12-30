@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agent Board</title>
+  <link rel="icon" href="/assets/board-mark.png">
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <a class="brand" href="/" aria-label="Agent Board">
+        <img class="brand-mark" src="/assets/board-mark.png" alt="" width="34" height="34">
+        <span>Agent Board</span>
+      </a>
+      <nav class="navigation" aria-label="Навигация">
+        <button class="nav-button active" id="show-compose" type="button" aria-current="page">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M12 8v8m-4-4h8"/></svg> Новая задача
+        </button>
+        <button class="nav-button" id="show-chat" type="button">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 17 4 20v-6a4 4 0 0 1-1-3V8a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v5a4 4 0 0 1-4 4Z"/><path d="M8 9h8m-8 4h5"/></svg> Чат проекта
+        </button>
+        <button class="nav-button" id="show-history" type="button">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 7v5l-3 2"/></svg> История запусков
+        </button>
+        <button class="nav-button" id="show-settings" type="button">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="10" cy="17" r="2"/></svg> Настройки
+        </button>
+      </nav>
+      <div class="sidebar-history" id="recent" hidden></div>
+      <div class="connections">
+        <h2>Подключения</h2>
+        <div class="connection"><i id="codex-indicator"></i><span>Codex</span><small id="codex-connection">Проверка…</small></div>
+        <div class="connection"><i id="open-indicator"></i><span>OpenCode</span><small id="open-connection">Проверка…</small></div>
+        <div class="connection"><i class="dot-indicator"></i><span>Dots</span><small>Пакет заданий</small></div>
+        <button type="button" class="refresh" id="refresh-models">Обновить модели</button>
+      </div>
+    </aside>
+    <main>
+      <header class="topbar"><span id="breadcrumb">Новая задача</span><span class="local"><i></i>Локальная доска</span></header>
+      <div class="page" id="compose">
+        <section class="hero">
+          <div>
+            <h1>Новая задача</h1>
+            <p>Выбери проект и опиши задачу. Доска подберёт навыки, а команда обсудит результат в общем чате.</p>
+          </div>
+          <div class="team-map" aria-hidden="true">
+            <svg viewBox="0 0 354 145" preserveAspectRatio="none">
+              <path d="M104 72.5h46m54 0h19a16 16 0 0 0 16-16V40a13 13 0 0 1 13-13h4m-52 45.5h19a16 16 0 0 1 16 16V105a13 13 0 0 0 13 13h4"/>
+              <circle cx="128" cy="72.5" r="2"/><circle cx="239" cy="53" r="2"/><circle cx="239" cy="92" r="2"/>
+            </svg>
+            <span class="map-node map-codex"><i></i>Codex</span>
+            <span class="map-hub"><img src="/assets/board-mark.png" alt="" width="47" height="47"></span>
+            <span class="map-node map-open"><i></i>OpenCode</span>
+            <span class="map-node map-dots"><i></i>Dots</span>
+          </div>
+        </section>
+        <form id="plan">
+          <div class="composer-grid">
+            <section class="panel task-panel">
+              <h2>Проект и задача</h2>
+              <label for="project">Папка проекта</label>
+              <input id="project" name="project" required autocomplete="off" placeholder="C:\Users\…\Desktop\my-project">
+              <details id="github-picker" class="resource-picker">
+                <summary>Подключить репозиторий GitHub</summary>
+                <div class="resource-controls">
+                  <input id="github-repository" list="github-repositories" aria-label="Репозиторий GitHub" placeholder="owner/repository">
+                  <datalist id="github-repositories"></datalist>
+                  <button type="button" class="quiet" id="github-checkout">Подключить</button>
+                </div>
+                <p class="muted" id="github-status"></p>
+              </details>
+              <label for="goal">Что нужно сделать?</label>
+              <textarea name="goal" id="goal" rows="4" required maxlength="3000" placeholder="Например, изучите поиск по каталогу и предложите, как добавить фильтрацию по категориям."></textarea>
+              <div class="input-caption"><span>Цель увидят все выбранные агенты.</span><span id="goal-length">0 / 3000</span></div>
+              <div class="skill-strip" id="skill-strip">
+                <div class="skill-strip-head">
+                  <h3>Навыки для задачи</h3>
+                  <label class="check-line"><input id="auto-skills" type="checkbox" checked><span>Автоподбор</span></label>
+                </div>
+                <div id="skill-picks" class="skill-picks"></div>
+                <p id="skill-hint" class="muted" role="status">Навыки появятся после описания задачи.</p>
+                <button id="reset-suggestions" class="text-btn" type="button" hidden>Вернуть исключённые</button>
+              </div>
+            </section>
+            <section class="panel lead-panel">
+              <h2>Итоговый исполнитель</h2>
+              <label for="lead">Кто соберёт отчёты и выполнит задачу</label>
+              <select id="lead" name="lead"><option value="codex">Codex</option><option value="opencode">OpenCode</option></select>
+              <div id="codex-model-row" class="model-row">
+                <label for="codex-model">Модель Codex</label>
+                <input id="codex-model" list="codex-models" placeholder="Из настроек Codex" autocomplete="off">
+                <datalist id="codex-models"><option value="gpt-6.3-astra">GPT‑6.3 Astra</option></datalist>
+                <label class="field-label" for="codex-effort">Уровень рассуждения Codex</label>
+                <select id="codex-effort" aria-describedby="codex-effort-hint" disabled><option value="">Из настроек Codex</option></select>
+                <small class="muted" id="codex-effort-hint">Укажи модель из каталога, чтобы выбрать уровень.</small>
+              </div>
+              <div id="open-lead-row" hidden>
+                <label for="open-lead">Модель OpenCode</label>
+                <input id="open-lead" list="available-models" placeholder="Из настроек OpenCode" autocomplete="off">
+              </div>
+              <label class="check-line edit-line"><input id="edit" type="checkbox"><span>Разрешить правки в проекте<small>По умолчанию исполнитель готовит отчёт.</small></span></label>
+              <details id="fallback-row" class="resource-picker execution-options">
+                <summary>Резерв при лимите Codex</summary>
+                <label class="check-line"><input id="fallback" type="checkbox" checked><span>Передать итог OpenCode</span></label>
+                <label class="field-label" for="fallback-model">Резервная модель</label>
+                <input id="fallback-model" list="available-models" placeholder="Из настроек OpenCode" autocomplete="off">
+              </details>
+            </section>
+          </div>
+          <details class="panel team" id="team-picker">
+            <summary class="disclosure-heading"><span>Подключить помощников</span><span id="team-count"></span></summary>
+            <div class="team-grid">
+              <section class="roster">
+                <div class="provider"><span class="provider-icon code-icon" aria-hidden="true">O</span><div><h3>OpenCode</h3><p>Модели для анализа проекта</p></div></div>
+                <label class="check-line advisor" id="codex-advisor-row" hidden><input id="codex-advisor" type="checkbox" checked><span>Подключить Codex к анализу</span></label>
+                <div id="models" class="choices"><p class="muted">Получаем список моделей…</p></div>
+                <div class="add-model"><input id="model-input" list="available-models" aria-label="ID модели OpenCode" placeholder="provider/model"><button id="add-model" class="quiet" type="button">Добавить</button></div>
+                <datalist id="available-models"></datalist>
+              </section>
+              <section class="roster">
+                <div class="provider"><span class="provider-icon dot-icon" aria-hidden="true">✳</span><div><h3>Dots</h3><p>Один Dot координирует фоновые роли</p></div><button type="button" class="text-btn" id="toggle-roles">Выбрать все</button></div>
+                <div id="roles" class="choices roles"></div>
+              </section>
+            </div>
+          </details>
+          <details class="panel skills-panel" id="skills-picker">
+            <summary class="disclosure-heading"><span>Добавить навыки вручную</span><span id="skills-count"></span></summary>
+            <div class="resource-controls">
+              <input id="skill-filter" aria-label="Поиск навыков" placeholder="Найти навык">
+              <button type="button" class="quiet" id="refresh-skills">Обновить</button>
+            </div>
+            <div id="skills-list" class="skills-list"></div>
+            <pre id="skill-preview" hidden></pre>
+          </details>
+          <div class="launch">
+            <p id="steps"></p>
+            <button type="submit" class="primary shining-button" id="start">Запустить команду <span aria-hidden="true">↗</span></button>
+          </div>
+          <p class="error" id="compose-error" role="alert" hidden></p>
+        </form>
+      </div>
+      <div class="page" id="run-page" hidden>
+        <div class="section-heading run-heading"><div><p class="path" id="run-project"></p><h1 id="run-title">Запуск</h1></div><span class="status" id="run-status"></span></div>
+        <p id="run-goal" class="run-goal"></p>
+        <div id="run-skills" class="run-skills" hidden></div>
+        <div class="run-tools">
+          <button type="button" class="quiet" id="reuse">Использовать настройки запуска</button>
+          <button type="button" class="quiet danger" id="stop">Остановить</button>
+        </div>
+        <p class="error" id="run-error" role="alert" hidden></p>
+        <section class="panel dot-handoff" id="handoff" hidden>
+          <div class="provider"><span class="provider-icon dot-icon" aria-hidden="true">✳</span><div><h2>Передать задания в Dots</h2><p>Отправь сообщение в чат своего Dot. Отчёты из файла загрузятся автоматически.</p></div></div>
+          <div class="handoff-actions">
+            <button type="button" class="primary" id="copy-dot">Скопировать сообщение</button>
+          </div>
+          <details>
+            <summary>Сообщение для Dot и ручной импорт</summary>
+            <textarea id="dot-message" rows="5" readonly aria-label="Сообщение для Dot"></textarea>
+            <form id="import">
+              <label for="dot-json">JSON с отчётами из чата Dot</label>
+              <textarea id="dot-json" rows="4" placeholder="{ &quot;batch&quot;: &quot;…&quot;, &quot;reports&quot;: […] }"></textarea>
+              <button type="submit" class="quiet">Загрузить отчёты</button>
+            </form>
+          </details>
+          <p id="dot-error" class="error" role="alert" hidden></p>
+        </section>
+        <div class="workspace-grid">
+        <section class="panel project-chat" id="project-chat" tabindex="-1">
+          <div class="section-heading"><h2>Общий чат проекта</h2><button class="text-btn" type="button" id="chat-older" hidden>Ранние сообщения</button></div>
+          <div id="chat-feed" class="chat-feed" aria-label="Сообщения проекта" tabindex="0"></div>
+          <form id="chat-form" class="chat-form">
+            <label for="chat-text">Сообщение команде</label>
+            <textarea id="chat-text" rows="2" maxlength="3000" required placeholder="Напиши команде или ответь на запрос агента"></textarea>
+            <div class="chat-actions">
+              <select id="chat-target" aria-label="Получатель"><option value="">Вся команда</option></select>
+              <label class="check-line"><input id="chat-reply" type="checkbox" checked><span>Запустить ответ агентов</span></label>
+              <button type="submit" class="primary" id="chat-send">Отправить</button>
+            </div>
+            <p class="error" id="chat-error" role="alert" hidden></p>
+          </form>
+        </section>
+        <aside class="run-grid" aria-label="Ход запуска">
+          <section class="panel">
+            <div class="section-heading"><h2>Задачи</h2><span id="progress"></span></div>
+            <div id="tasks"></div>
+          </section>
+          <section class="panel"><h2>Журнал работы</h2><ol class="timeline" id="events"></ol></section>
+        </aside>
+        </div>
+      </div>
+      <div class="page" id="history-page" hidden>
+        <section class="hero"><div><h1>История запусков</h1><p>Задачи, отчёты и общий журнал команды.</p></div></section>
+        <div id="history" class="panel history"></div>
+      </div>
+      <div class="page settings-page" id="settings-page" hidden>
+        <section class="hero"><div><h1>Настройки</h1><p>Значения по умолчанию для новых запусков и общие параметры доски.</p></div></section>
+        <form id="settings-form">
+          <div class="settings-grid">
+            <section class="panel settings-group">
+              <h2>Исполнитель и резерв</h2>
+              <label for="pref-lead">Основной исполнитель</label>
+              <select id="pref-lead"><option value="codex">Codex</option><option value="opencode">OpenCode</option></select>
+              <label for="pref-codex">Модель Codex</label>
+              <input id="pref-codex" list="codex-models" placeholder="По умолчанию в Codex" autocomplete="off">
+              <label for="pref-codex-effort">Уровень рассуждения для этой модели</label>
+              <select id="pref-codex-effort" aria-describedby="pref-codex-effort-hint" disabled><option value="">Из настроек Codex</option></select>
+              <small class="muted" id="pref-codex-effort-hint">Уровень запоминается отдельно для каждой модели.</small>
+              <label for="pref-opencode">Модель OpenCode</label>
+              <input id="pref-opencode" list="available-models" placeholder="По умолчанию в OpenCode" autocomplete="off">
+              <label class="check-line"><input id="pref-fallback" type="checkbox"><span>Подключать резерв при лимите Codex</span></label>
+              <label for="pref-fallback-model">Резервная модель OpenCode</label>
+              <input id="pref-fallback-model" list="available-models" placeholder="По умолчанию в OpenCode" autocomplete="off">
+            </section>
+            <div class="settings-secondary">
+              <section class="panel settings-group">
+                <h2>Запуски и чат</h2>
+                <label class="check-line"><input id="pref-auto-skills" type="checkbox"><span>Автоматически подбирать навыки</span></label>
+                <label for="pref-skill-limit">Максимум навыков при автоподборе</label>
+                <select id="pref-skill-limit"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select>
+                <label for="pref-parallelism">Локальные агенты одновременно</label>
+                <select id="pref-parallelism"><option>1</option><option>2</option><option>3</option><option>4</option></select>
+                <label class="check-line"><input id="pref-chat-reply" type="checkbox"><span>Запускать ответ агентов после сообщения</span></label>
+              </section>
+              <section class="panel settings-group">
+                <h2>Внешний вид</h2>
+                <label for="pref-motion">Анимации</label>
+                <select id="pref-motion"><option value="system">Как в системе</option><option value="reduced">Уменьшенные</option></select>
+              </section>
+            </div>
+          </div>
+          <div class="settings-actions">
+            <button type="submit" class="primary shining-button" id="save-settings">Сохранить настройки</button>
+            <button type="button" class="quiet" id="reset-settings">Восстановить значения по умолчанию</button>
+            <p id="settings-feedback" class="muted" role="status"></p>
+          </div>
+        </form>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

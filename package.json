@@ -1,0 +1,36 @@
+{
+  "name": "agent-board",
+  "version": "1.2.0",
+  "description": "Локальное приложение для совместной работы AI-агентов",
+  "private": true,
+  "type": "module",
+  "main": "desktop.mjs",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "desktop": "electron .",
+    "test": "node --test",
+    "build:win": "electron-builder --win portable --x64"
+  },
+  "devDependencies": {
+    "electron": "45.8.3",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "local.agentboard.desktop",
+    "productName": "Agent Board",
+    "artifactName": "Agent Board.exe",
+    "files": [
+      "*.mjs",
+      "public/**/*",
+      "build/icon.ico",
+      "package.json"
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "signAndEditExecutable": false
+    }
+  }
+}
